@@ -1,0 +1,30 @@
+{
+  "$schema": "https://docs.renovatebot.com/renovate-schema.json",
+  "description": "Renovate proposes new step-ca versions, action digests and lint tool versions. A new step-ca version is a new image: merging its pull request publishes the image under that version's tags. Nothing merges itself.",
+  "extends": [
+    "config:recommended",
+    "helpers:pinGitHubActionDigests"
+  ],
+  "labels": ["dependencies"],
+  "pip_requirements": {
+    "enabled": false
+  },
+  "pip-compile": {
+    "managerFilePatterns": ["/^ci/requirements\\.txt$/"]
+  },
+  "packageRules": [
+    {
+      "description": "The step-ca version is the image's version: its pull request publishes a new release once merged",
+      "matchManagers": ["dockerfile"],
+      "matchPackageNames": ["smallstep/step-ca"],
+      "prBodyNotes": [
+        "Merging publishes `ghcr.io/patrickh298/step-ca-uid` under this version's tags. Read step-ca's release notes first: a CA is long-lived state."
+      ]
+    },
+    {
+      "description": "CI-only tooling cannot affect the image: one grouped pull request",
+      "matchManagers": ["github-actions", "pip-compile"],
+      "groupName": "CI tooling"
+    }
+  ]
+}
