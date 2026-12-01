@@ -1,0 +1,206 @@
+# Lints the repository, and builds, tests and publishes the image.
+#
+# The image is upstream's smallstep/step-ca (the FROM line in the Dockerfile)
+# with the file capability removed from step-ca. It is built on every pull
+# request (never published) and published from main: on every push, weekly
+# (to pick up a base image republished under the same tag), and on demand.
+# Its tags follow the step-ca version in the FROM line: X.Y.Z, X.Y, latest.
+#
+# Each platform is built and tested on a runner of its own architecture: the
+# Dockerfile has a RUN step, which would need emulation on a runner of the
+# other one. From main, each pushes its image by digest, and the Image job
+# joins them into one multi-platform image under the tags.
+#
+# Third-party code: only GitHub's own checkout action, pinned to a commit.
+# The image is built and pushed with the runner's docker CLI, and the lint
+# tools are pinned with their hashes in ci/requirements.txt.
+
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  schedule:
+    # Weekly rebuild. Mondays 07:47 UTC.
+    - cron: "47 7 * * 1"
+  workflow_dispatch:
+
+# Nothing by default; each job asks for what it needs.
+permissions: {}
+
+concurrency:
+  group: ci-${{ github.event.pull_request.number || github.ref }}
+  # Cancel superseded pull request runs, but never a publish mid-push.
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  IMAGE: ghcr.io/patrickh298/step-ca-uid
+  # Publish only from main (push, schedule, or a manual run on main). Pull
+  # requests, forks' included, only build and test, and never log in.
+  PUBLISH: ${{ github.event_name != 'pull_request' && github.ref == 'refs/heads/main' }}
+
+jobs:
+  lint:
+    # Lint and Image are the required status checks in
+    # .github/rulesets/main.json; rename them there too.
+    name: Lint
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install lint tools (versions and hashes pinned in ci/requirements.txt)
+        run: |
+          python3 -m venv "$RUNNER_TEMP/lint"
+          "$RUNNER_TEMP/lint/bin/pip" install --quiet --require-hashes -r ci/requirements.txt
+          echo "$RUNNER_TEMP/lint/bin" >> "$GITHUB_PATH"
+
+      - name: yamllint
+        run: yamllint --strict .
+
+      - name: shellcheck
+        run: shellcheck ci/*.sh
+
+      - name: actionlint
+        run: actionlint
+
+      - name: zizmor (GitHub Actions security)
+        run: zizmor --persona regular .github/workflows
+        env:
+          GH_TOKEN: ${{ github.token }}
+
+  build:
+    name: Build (${{ matrix.arch }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: amd64
+            runner: ubuntu-24.04
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      packages: write # GHCR push; fork pull requests get a read-only token regardless
+    # Each leg sets only its own digest; GitHub combines a matrix's outputs.
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+      digest-amd64: ${{ steps.push.outputs.digest-amd64 }}
+      digest-arm64: ${{ steps.push.outputs.digest-arm64 }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Read the step-ca version from the Dockerfile
+        id: version
+        run: |
+          set -euo pipefail
+          version=$(sed -nE 's#^FROM smallstep/step-ca:([0-9]+\.[0-9]+\.[0-9]+)([@[:space:]].*)?$#\1#p' Dockerfile)
+          if [ -z "$version" ]; then
+            echo "::error::The Dockerfile must start FROM smallstep/step-ca:X.Y.Z"
+            exit 1
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "step-ca $version"
+
+      - name: Build the test image
+        run: docker build --pull --tag step-ca-uid:ci .
+
+      - name: Smoke test
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: ci/smoke-test.sh step-ca-uid:ci "$VERSION"
+
+      - name: Push this platform's image by digest
+        id: push
+        if: env.PUBLISH == 'true'
+        env:
+          ARCH: ${{ matrix.arch }}
+          VERSION: ${{ steps.version.outputs.version }}
+          REVISION: ${{ github.sha }}
+          SOURCE: ${{ github.server_url }}/${{ github.repository }}
+          ACTOR: ${{ github.actor }}
+          TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          args=(--platform "linux/$ARCH" --pull --metadata-file "$RUNNER_TEMP/build.json"
+                --output "type=image,name=$IMAGE,push-by-digest=true,name-canonical=true,push=true")
+          for label in \
+            "title=step-ca-uid" \
+            "description=step-ca without its file capability: runs as any uid with no capabilities" \
+            "version=$VERSION" \
+            "revision=$REVISION" \
+            "source=$SOURCE" \
+            "url=$SOURCE" \
+            "licenses=AGPL-3.0-only" \
+            "created=$(date -u +%Y-%m-%dT%H:%M:%SZ)"; do
+            args+=(--label "org.opencontainers.image.$label")
+          done
+          # The runner's default builder cannot push by digest.
+          docker buildx create --name push --driver docker-container --use
+          echo "$TOKEN" | docker login ghcr.io --username "$ACTOR" --password-stdin
+          docker buildx build "${args[@]}" .
+          docker logout ghcr.io
+          digest=$(jq -r '."containerimage.digest"' "$RUNNER_TEMP/build.json")
+          echo "digest-$ARCH=$digest" >> "$GITHUB_OUTPUT"
+          echo "linux/$ARCH: $digest"
+
+  # The required check for the images: it passes only when every platform
+  # built and passed its smoke test (a skipped job would count as passed),
+  # and from main it publishes the multi-platform image under the tags.
+  image:
+    name: Image
+    needs: build
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      packages: write # tag the multi-platform image in GHCR
+    steps:
+      - name: Every platform built and passed its smoke test
+        env:
+          RESULT: ${{ needs.build.result }}
+        run: |
+          echo "Build: $RESULT"
+          test "$RESULT" = success
+
+      # Version X.Y.Z is published as X.Y.Z, X.Y and latest.
+      - name: Publish the multi-platform image
+        if: env.PUBLISH == 'true'
+        env:
+          VERSION: ${{ needs.build.outputs.version }}
+          AMD64: ${{ needs.build.outputs.digest-amd64 }}
+          ARM64: ${{ needs.build.outputs.digest-arm64 }}
+          SOURCE: ${{ github.server_url }}/${{ github.repository }}
+          ACTOR: ${{ github.actor }}
+          TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          for digest in "$AMD64" "$ARM64"; do
+            [[ $digest =~ ^sha256:[0-9a-f]{64}$ ]] || { echo "::error::missing or malformed digest: '$digest'"; exit 1; }
+          done
+          IFS=. read -r major minor _ <<<"$VERSION"
+          args=()
+          for tag in "$VERSION" "$major.$minor" latest; do
+            args+=(--tag "$IMAGE:$tag")
+          done
+          # GHCR reads a multi-platform image's description, source and
+          # license from its index.
+          for key in \
+            "description=step-ca without its file capability: runs as any uid with no capabilities" \
+            "source=$SOURCE" \
+            "licenses=AGPL-3.0-only"; do
+            args+=(--annotation "index:org.opencontainers.image.$key")
+          done
+          echo "$TOKEN" | docker login ghcr.io --username "$ACTOR" --password-stdin
+          docker buildx imagetools create "${args[@]}" "$IMAGE@$AMD64" "$IMAGE@$ARM64"
+          docker buildx imagetools inspect "$IMAGE:$VERSION"
+          docker logout ghcr.io
