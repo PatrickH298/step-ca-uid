@@ -1,11 +1,12 @@
 {
   "$schema": "https://docs.renovatebot.com/renovate-schema.json",
-  "description": "Renovate proposes new step-ca versions, action digests and lint tool versions. A new step-ca version is a new image: merging its pull request publishes the image under that version's tags. Nothing merges itself.",
+  "description": "Renovate proposes new step-ca versions, action digests and lint tool versions. A new step-ca version is a new image: merging its pull request publishes the image under that version's tags. Nothing merges itself. Renovate pushes its branches with git, not GitHub's API: this repository's commit IDs are SHA-256, which Renovate's API path cannot read, so it would create no branch at all.",
   "extends": [
     "config:recommended",
     "helpers:pinGitHubActionDigests"
   ],
   "labels": ["dependencies"],
+  "platformCommit": "disabled",
   "pip_requirements": {
     "enabled": false
   },

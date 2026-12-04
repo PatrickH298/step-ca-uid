@@ -99,6 +99,15 @@ platforms; merging publishes the image under the new version's tags. Nothing
 merges itself: read step-ca's release notes first, as a CA is long-lived
 state.
 
+Renovate pushes its branches with git, not through GitHub's API
+(`platformCommit: disabled`). This repository's commit IDs are SHA-256.
+Renovate's API path reads them with a pattern made for 40-character IDs, finds
+no changed file, and creates no branch: every update would stay under *Other
+Branches* on the dependency dashboard and never become a pull request.
+Renovate's own commits lose GitHub's *Verified* mark; the squash merge onto
+`main` is still signed by GitHub. Remove the setting once Renovate reads
+SHA-256 IDs there.
+
 The weekly rebuild republishes the current tags from whatever upstream holds
 under its tag, so an image upstream rebuilds under the same version arrives
 too.
