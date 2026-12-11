@@ -45,7 +45,7 @@ jobs:
     # Lint and Image are the required status checks in
     # .github/rulesets/main.json; rename them there too.
     name: Lint
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     timeout-minutes: 10
     permissions:
       contents: read
@@ -166,7 +166,7 @@ jobs:
     name: Image
     needs: build
     if: ${{ !cancelled() }}
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     timeout-minutes: 10
     permissions:
       packages: write # tag the multi-platform image in GHCR
