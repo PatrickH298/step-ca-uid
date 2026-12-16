@@ -10,7 +10,7 @@
 #
 # Renovate proposes new versions here; CI publishes the image under the
 # version on this line (README.md, "Image").
-FROM smallstep/step-ca:0.30.2
+FROM smallstep/step-ca:0.31.0
 USER root
 RUN cp /usr/local/bin/step-ca /tmp/s && mv -f /tmp/s /usr/local/bin/step-ca \
  && chmod 0755 /usr/local/bin/step-ca
